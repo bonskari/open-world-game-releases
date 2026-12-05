@@ -1,1 +1,1 @@
-# open-world-game-releases
+Builds of the game.
