@@ -7,24 +7,33 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-2022
-    timeout-minutes: 7
+    timeout-minutes: 5
     steps:
-      - name: Run the public Windows release
+      - name: Download and verify the public release
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $downloadDir = Join-Path $env:USERPROFILE 'Downloads'
           [void](New-Item $downloadDir -ItemType Directory -Force)
           $exe = Join-Path $downloadDir 'game-windows-amd64.exe'
-          Invoke-WebRequest 'https://beforetuonela.com/fi/' -OutFile (Join-Path $env:RUNNER_TEMP 'landing.html')
+          curl.exe -fsSL --max-time 25 'https://beforetuonela.com/fi/' -o (Join-Path $env:RUNNER_TEMP 'landing.html')
+          if ($LASTEXITCODE) { throw 'Site download failed' }
           $site = Get-Content (Join-Path $env:RUNNER_TEMP 'landing.html') -Raw
           if ($site -notmatch 'https://github.com/bonskari/open-world-game-releases/releases/latest/download/game-windows-amd64.exe') { throw 'Windows URL missing from public landing' }
-          Invoke-WebRequest 'https://github.com/bonskari/open-world-game-releases/releases/latest/download/game-windows-amd64.exe' -OutFile $exe -TimeoutSec 85
+          curl.exe -fsSL --max-time 45 'https://github.com/bonskari/open-world-game-releases/releases/latest/download/game-windows-amd64.exe' -o $exe
+          if ($LASTEXITCODE) { throw 'Windows asset transfer failed' }
           $digest = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne '7e351badedbf516449f044fa9b5ce374685c2c076d5dd2183cfac4d75e369794') { throw 'Latest release has changed or does not match verified v2612' }
           Set-Content -Path $exe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
-          Write-Host "Download OK; SHA256 matches v2612; Authenticode: $((Get-AuthenticodeSignature $exe).Status)"
-          Write-Host "Native OS: $((Get-CimInstance Win32_OperatingSystem).Caption); session $((Get-Process -Id $PID).SessionId)"
+          Write-Host "Download OK; SHA256 matches v2612"
+      - name: Start the public release and connect
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $downloadDir = Join-Path $env:USERPROFILE 'Downloads'
+          $exe = Join-Path $downloadDir 'game-windows-amd64.exe'
+          Write-Host "Native OS version: $([System.Environment]::OSVersion.Version); session $((Get-Process -Id $PID).SessionId)"
           $profiles = @($env:APPDATA, $env:LOCALAPPDATA, $env:RUNNER_TEMP, $downloadDir) | Select-Object -Unique
           function Get-GameEvidence {
             $paths = foreach ($root in $profiles) {
