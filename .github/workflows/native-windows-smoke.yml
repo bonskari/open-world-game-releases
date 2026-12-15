@@ -57,8 +57,13 @@ jobs:
           }
           function Run-Game([string]$mode) {
             Write-Host "Launch mode: $mode"
-            try { $p = Start-Process -FilePath $exe -WorkingDirectory $downloadDir -PassThru }
-            catch { Write-Host "Process launch failed: $($_.Exception.GetType().Name)"; return $false }
+            try {
+              $launch = [System.Diagnostics.ProcessStartInfo]::new()
+              $launch.FileName = $exe
+              $launch.WorkingDirectory = $downloadDir
+              $launch.UseShellExecute = $false
+              $p = [System.Diagnostics.Process]::Start($launch)
+            } catch { Write-Host "Process launch failed: $($_.Exception.GetType().Name)"; return $false }
             for ($n=0; $n -lt 24; $n++) {
               Start-Sleep -Seconds 1
               $g = Get-GameEvidence
@@ -89,6 +94,26 @@ jobs:
             Get-Process -Name 'game-windows-amd64' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             return $false
           }
+          Write-Host 'Checking the Windows Shell open path with the Internet download marker intact.'
+          $shellJob = Start-Job -ArgumentList $exe,$downloadDir -ScriptBlock {
+            param($path,$dir)
+            $launch = [System.Diagnostics.ProcessStartInfo]::new()
+            $launch.FileName = $path
+            $launch.WorkingDirectory = $dir
+            $launch.UseShellExecute = $true
+            $p = [System.Diagnostics.Process]::Start($launch)
+            "SHELL_STARTED=$($p.Id)"
+          }
+          $end = Wait-Job -Job $shellJob -Timeout 14
+          if ($end -and $shellJob.State -eq 'Completed') {
+            Receive-Job $shellJob | ForEach-Object { if ($_ -match '^SHELL_STARTED=[0-9]+$') { Write-Host $_ } }
+          } else {
+            Write-Host "Shell launch did not return promptly; shell state=$($shellJob.State). A player-facing prompt is unverified."
+          }
+          if ($shellJob.State -eq 'Running') { Stop-Job $shellJob -ErrorAction SilentlyContinue }
+          Remove-Job $shellJob -Force -ErrorAction SilentlyContinue
+          Get-Process -Name 'game-windows-amd64' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host 'Testing the executable directly; this does not verify SmartScreen or Windows Explorer.'
           $ok = Run-Game 'default graphics'
           if (!$ok) {
             $env:EBITENGINE_GRAPHICS_LIBRARY = 'directx'
