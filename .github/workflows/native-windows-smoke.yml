@@ -73,13 +73,29 @@ jobs:
                 try {
                   $shell = New-Object -ComObject WScript.Shell
                   if ($shell.AppActivate($view.Id)) {
-                    $shell.SendKeys('VainoNativeTest')
-                    $shell.SendKeys('{ENTER}')
-                    Start-Sleep -Seconds 15
-                    $shell.SendKeys('{ENTER}')
+                    Add-Type -TypeDefinition @"
+          using System.Runtime.InteropServices;
+          public static class SmokeKeys {
+            [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, System.UIntPtr extra);
+          }
+          "@
+                    Start-Sleep -Seconds 5
+                    foreach ($key in [char[]]'RunnerWin') {
+                      $vk=[byte][char]([string]$key).ToUpperInvariant()
+                      [SmokeKeys]::keybd_event($vk,0,0,[UIntPtr]::Zero)
+                      Start-Sleep -Milliseconds 100
+                      [SmokeKeys]::keybd_event($vk,0,2,[UIntPtr]::Zero)
+                      Start-Sleep -Milliseconds 140
+                    }
+                    Start-Sleep -Seconds 1
+                    [SmokeKeys]::keybd_event(13,0,0,[UIntPtr]::Zero)
+                    Start-Sleep -Milliseconds 250
+                    [SmokeKeys]::keybd_event(13,0,2,[UIntPtr]::Zero)
+                    Start-Sleep -Seconds 23
+                    [SmokeKeys]::keybd_event(87,0,0,[UIntPtr]::Zero)
                     Start-Sleep -Seconds 3
-                    $shell.SendKeys('wwwwwwww')
-                    Write-Host "Test-name and movement input sent; verify server events separately."
+                    [SmokeKeys]::keybd_event(87,0,2,[UIntPtr]::Zero)
+                    Write-Host "Paced name input and held movement key sent; verify server events separately."
                     Start-Sleep -Seconds 4
                   } else {
                     Write-Host "Runner could not focus window; gameplay input unverified."
