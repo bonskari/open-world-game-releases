@@ -1,0 +1,89 @@
+name: Native Windows beta smoke
+on:
+  push:
+    branches: [test/native-windows-smoke-dec15]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - name: Run the public Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $downloadDir = Join-Path $env:USERPROFILE 'Downloads'
+          [void](New-Item $downloadDir -ItemType Directory -Force)
+          $exe = Join-Path $downloadDir 'game-windows-amd64.exe'
+          Invoke-WebRequest 'https://beforetuonela.com/fi/' -OutFile (Join-Path $env:RUNNER_TEMP 'landing.html')
+          $site = Get-Content (Join-Path $env:RUNNER_TEMP 'landing.html') -Raw
+          if ($site -notmatch 'https://github.com/bonskari/open-world-game-releases/releases/latest/download/game-windows-amd64.exe') { throw 'Windows URL missing from public landing' }
+          Invoke-WebRequest 'https://github.com/bonskari/open-world-game-releases/releases/latest/download/game-windows-amd64.exe' -OutFile $exe -TimeoutSec 85
+          $digest = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne '7e351badedbf516449f044fa9b5ce374685c2c076d5dd2183cfac4d75e369794') { throw 'Latest release has changed or does not match verified v2612' }
+          Set-Content -Path $exe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          Write-Host "Download OK; SHA256 matches v2612; Authenticode: $((Get-AuthenticodeSignature $exe).Status)"
+          Write-Host "Native OS: $((Get-CimInstance Win32_OperatingSystem).Caption); session $((Get-Process -Id $PID).SessionId)"
+          $profiles = @($env:APPDATA, $env:LOCALAPPDATA, $env:RUNNER_TEMP, $downloadDir) | Select-Object -Unique
+          function Get-GameEvidence {
+            $paths = foreach ($root in $profiles) {
+              foreach ($sub in @('korpi','Korpi','BeforeTuonela','Before Tuonela')) {
+                $folder = Join-Path $root $sub
+                if (Test-Path $folder) { Get-ChildItem -LiteralPath $folder -Filter '*.log' -File -Recurse -ErrorAction SilentlyContinue }
+              }
+              foreach ($log in @('launcher.log','client.log','game.log')) {
+                $file = Join-Path $root $log
+                if (Test-Path $file) { Get-Item $file }
+              }
+            }
+            $lines = @($paths | Sort-Object FullName -Unique | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 160 -ErrorAction SilentlyContinue })
+            return @{
+              Connected = [bool]($lines -match 'netclient: connected')
+              Playing = [bool]($lines -match 'v2612 .*up and playing')
+              GraphicsError = [bool]($lines -match 'D3D|directx|graphics|GLFW|WGL' -match 'error|fail|unavailable|not supported')
+              PathError = [bool]($lines -match 'no executable path')
+              Count = @($lines).Count
+            }
+          }
+          function Run-Game([string]$mode) {
+            Write-Host "Launch mode: $mode"
+            try { $p = Start-Process -FilePath $exe -WorkingDirectory $downloadDir -PassThru }
+            catch { Write-Host "Process launch failed: $($_.Exception.GetType().Name)"; return $false }
+            for ($n=0; $n -lt 24; $n++) {
+              Start-Sleep -Seconds 1
+              $g = Get-GameEvidence
+              $view = Get-Process -Name 'game-windows-amd64' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($g.Connected -and $view) {
+                Write-Host "PASS: native Windows GUI opened; client connected to live gateway; launcher ready=$($g.Playing)"
+                try {
+                  $shell = New-Object -ComObject WScript.Shell
+                  if ($shell.AppActivate($view.Id)) {
+                    $shell.SendKeys('VainoNativeTest')
+                    $shell.SendKeys('{ENTER}')
+                    Start-Sleep -Seconds 15
+                    $shell.SendKeys('{ENTER}')
+                    Start-Sleep -Seconds 3
+                    $shell.SendKeys('wwwwwwww')
+                    Write-Host "Test-name and movement input sent; verify server events separately."
+                    Start-Sleep -Seconds 4
+                  } else {
+                    Write-Host "Runner could not focus window; gameplay input unverified."
+                  }
+                } catch { Write-Host "Runner input unavailable; gameplay input unverified." }
+                return $true
+              }
+              if ($p.HasExited -and $n -gt 3) { break }
+            }
+            $g = Get-GameEvidence
+            Write-Host "GUI or live join unverified: connected=$($g.Connected) launcherReady=$($g.Playing) graphicsError=$($g.GraphicsError) pathError=$($g.PathError) logLines=$($g.Count) launcherExited=$($p.HasExited)"
+            Get-Process -Name 'game-windows-amd64' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            return $false
+          }
+          $ok = Run-Game 'default graphics'
+          if (!$ok) {
+            $env:EBITENGINE_GRAPHICS_LIBRARY = 'directx'
+            $env:EBITENGINE_DIRECTX = 'warp'
+            $ok = Run-Game 'DirectX software rendering on runner'
+          }
+          if (!$ok) { throw 'Native Windows launch/live-connection verification did not pass.' }
